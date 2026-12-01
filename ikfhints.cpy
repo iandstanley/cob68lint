@@ -1,4 +1,4 @@
-******************************************************************
+      ******************************************************************
       * IKFHINTS.CPY - COBOL-68 GENERAL EDUCATIONAL GUIDANCE TABLE     *
       * AUTHOR:      Ian Stanley (github.com/iandstanley)              *
       * LICENSE:     MIT License                                       *

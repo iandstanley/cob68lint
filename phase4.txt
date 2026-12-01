@@ -1,0 +1,372 @@
+================================================================================
+
+COB68LINT - PHASE 4 SPECIFICATION (IKFPH4.CBL)
+
+PROCEDURE DIVISION SYNTAX, VERB OPERANDS, AND COBOL-68 GUARDRAILS (IKF4xxxI)
+
+================================================================================
+
+
+
+1. OVERVIEW
+
+--------------------------------------------------------------------------------
+
+Phase 4 (implemented in ikfph4.cbl) walks the PROCEDURE DIVISION token stream
+
+statement-by-statement. It enforces IBM OS ANS COBOL-68 (IKFCBL00) procedural
+
+grammar, rejects post-1968 COBOL-74/85 verbs and scope terminators, validates
+
+operand data categories for MOVE, arithmetic, and conditional statements,
+
+checks PERFORM, GO TO, ALTER, and EXIT control-flow rules, and verifies file
+
+I/O verb requirements.
+
+
+
+
+
+2. STEP-BY-STEP CHECKS AND HOW THEY ARE PERFORMED
+
+--------------------------------------------------------------------------------
+
+
+
+2.1 COBOL-74 / COBOL-85 Construct Guardrails
+
+  - How it is tested:
+
+    Modern COBOL compilers accept scope terminators and verbs that did not
+
+    exist in the 1968 ANS COBOL standard and fail immediately under IKFCBL00.
+
+    Every word token starting a statement or clause is checked against a list
+
+    of post-1968 keywords:
+
+    * Explicit Scope Terminators: END-IF, END-PERFORM, END-READ, END-WRITE,
+
+      END-COMPUTE, END-ADD, END-SUBTRACT, END-MULTIPLY, END-DIVIDE,
+
+      END-SEARCH, END-CALL.
+
+    * Post-1968 Verbs: EVALUATE, INITIALIZE, CONTINUE, STRING, UNSTRING,
+
+      INSPECT.
+
+    When any of these appear, Phase 4 emits an unrecognized-verb error so the
+
+    user replaces them with period-terminated sentences, IF/ELSE, or EXAMINE /
+
+    TRANSFORM equivalents.
+
+  - Trapped Diagnostic:
+
+    * IKF4003I-E ("EXPECTING NEW STATEMENT. FOUND <word> . DELETING TILL NEXT
+
+      VERB OR PROCEDURE-NAME.")
+
+
+
+2.2 Statement Boundaries, Unmatched ELSE, Parentheses & Unreachable Code
+
+  - How it is tested:
+
+    * Unrecognized Statement Start: Any non-Area-A token where a verb is
+
+      expected (other than ELSE, OTHERWISE, or NEXT SENTENCE) triggers
+
+      IKF4003I-E.
+
+    * Unmatched ELSE / OTHERWISE: Phase 4 tracks conditional nesting via
+
+      WS-IN-IF. If ELSE or OTHERWISE appears when WS-IN-IF = 'N', it emits
+
+      IKF4017I-E.
+
+    * Balanced Parentheses per Sentence: As tokens are scanned across a
+
+      sentence, '(' increments WS-PAREN-DEPTH and ')' decrements it. At the
+
+      sentence-ending period (2080-END-OF-SENTENCE), a positive depth triggers
+
+      IKF4006I-E and a negative depth triggers IKF4010I-E.
+
+    * Unreachable Statements: When an unconditional GO TO (outside an IF),
+
+      STOP RUN, or GOBACK executes, WS-UNREACHABLE is set to 'Y' until the
+
+      next Area A paragraph or section header resets it. Any subsequent verb
+
+      in the same paragraph triggers a dead-code warning.
+
+    * Single-Statement EXIT Paragraphs: Tracks statement count per paragraph
+
+      (WS-PARA-STMT-CNT) and whether EXIT was seen (WS-PARA-HAS-EXIT). At
+
+      the next paragraph header or end of program (2090-CHECK-PARA-EXIT-RULE),
+
+      if EXIT shared a paragraph with any other statement, IKF4022I-E is
+
+      emitted.
+
+  - Trapped Diagnostics:
+
+    * IKF4003I-E ("EXPECTING NEW STATEMENT. FOUND <token> .")
+
+    * IKF4017I-E ("ELSE UNMATCHED BY CONDITION IS DISCARDED.")
+
+    * IKF4006I-E ("<verb> STATEMENT CONTAINS UNPAIRED LEFT PARENTHESES.")
+
+    * IKF4010I-E ("<verb> STATEMENT CONTAINS UNPAIRED RIGHT PARENTHESES.")
+
+    * IKF4096I-W ("<verb> STATEMENT WILL NEVER BE EXECUTED.")
+
+    * IKF4022I-E ("EXIT MUST BE SINGLE-WORD PARAGRAPH PRECEDED BY A
+
+      PROCEDURE-NAME. STATEMENT DISCARDED.")
+
+
+
+2.3 MOVE Statement Syntax & Operand Type Compatibility
+
+  - How it is tested:
+
+    In 3000-CHECK-MOVE-STMT:
+
+    * Verifies a sending operand exists before hitting a period (IKF4002I-E).
+
+    * Verifies the mandatory 'TO' keyword follows the sending operand
+
+      (IKF4007I-E if missing).
+
+    * Iterates through all receiving target operands (supporting multiple
+
+      comma- or space-separated targets):
+
+      - Rejects non-identifier targets such as literals (IKF4052I-E).
+
+      - Looks up both sending and receiving items in COMM-SYM-ENTRY. If the
+
+        receiving field is Numeric (SYM-CATEGORY = 'N') and the sending field
+
+        is an alphanumeric literal ('AL') or an Alphabetic/Alphanumeric item
+
+        (SYM-CATEGORY = 'A' or 'X'), Phase 4 emits a conditional error.
+
+  - Trapped Diagnostics:
+
+    * IKF4002I-E ("MOVE STATEMENT INCOMPLETE. STATEMENT DISCARDED.")
+
+    * IKF4007I-E ("'TO' MISSING OR MISPLACED IN MOVE STATEMENT.")
+
+    * IKF4052I-E ("<token> MAY NOT BE TARGET FIELD FOR MOVE STATEMENT.")
+
+    * IKF4044I-C ("<sender> SHOULD NOT BE MOVED TO NUMERIC FIELD.")
+
+
+
+2.4 Arithmetic Statements (ADD, SUBTRACT, MULTIPLY, DIVIDE, COMPUTE)
+
+  - How it is tested:
+
+    * ADD / SUBTRACT / MULTIPLY / DIVIDE (3100-CHECK-ARITH-STMT):
+
+      - Counts arithmetic operands (WS-OP-COUNT). If 'GIVING' is present and
+
+        fewer than 2 operands precede GIVING, emits IKF4024I-E.
+
+      - Rejects alphanumeric literals ('AL') and non-numeric/non-edited
+
+        identifiers (SYM-CATEGORY not 'N' or 'E') used as arithmetic inputs
+
+        (IKF4019I-E).
+
+      - Checks that the store field following GIVING is Numeric ('N') or
+
+        Numeric-Edited ('E'), emitting IKF4023I-E otherwise.
+
+    * COMPUTE (3200-CHECK-COMPUTE-STMT):
+
+      - Verifies that the receiving target variable before '=' is Numeric ('N')
+
+        or Numeric-Edited ('E'), emitting IKF4023I-E if group or alphanumeric.
+
+  - Trapped Diagnostics:
+
+    * IKF4024I-E ("TWO OPERANDS ARE REQUIRED BEFORE 'GIVING'. STATEMENT
+
+      DISCARDED.")
+
+    * IKF4019I-E ("<operand> MAY NOT BE USED AS ARITHMETIC OPERAND IN <verb>
+
+      STATEMENT.")
+
+    * IKF4023I-E ("STORE-FIELD WHEN USED IN COMPUTATION MUST BE NUMERIC ITEM,
+
+      OTHERWISE IT MUST BE REPORT ITEM OR NUMERIC ITEM.")
+
+
+
+2.5 Conditional Expressions (IF)
+
+  - How it is tested:
+
+    In 3300-CHECK-IF-STMT and 3310-SCAN-IF-COND:
+
+    * Tracks adjacent 'NOT' keywords via WS-PREV-NOT; two consecutive 'NOT'
+
+      tokens trigger IKF4028I-W.
+
+    * Tracks whether the left-hand operand is a literal ('NL' or 'AL') and
+
+      whether a relational operator (=, >, <, EQUAL, GREATER, LESS) appeared
+
+      before a right-hand literal. Comparing two literals triggers IKF4012I-E.
+
+  - Trapped Diagnostics:
+
+    * IKF4028I-W ("TWO 'NOT'S' IN SUCCESSION ILLEGAL. ACCEPTED AS CANCELLING
+
+      EACH OTHER.")
+
+    * IKF4012I-E ("COMPARISON BETWEEN TWO LITERALS IS ILLEGAL. TEST
+
+      DISCARDED.")
+
+
+
+2.6 PERFORM, GO TO, and ALTER Control-Flow Rules
+
+  - How it is tested:
+
+    * PERFORM (3400-CHECK-PERFORM-STMT):
+
+      - COBOL-68 has no inline PERFORM. If PERFORM is immediately followed by
+
+        UNTIL, VARYING, TIMES, or a non-word token instead of a procedure-name,
+
+        Phase 4 emits IKF4050I-E.
+
+      - When THRU or THROUGH is present, verifies a target procedure-name
+
+        follows (IKF4037I-E) and compares SYM-DEF-LINE of the THRU target
+
+        against the starting paragraph. If the exit paragraph precedes the
+
+        entry paragraph in the source deck, emits IKF4036I-W.
+
+    * GO TO (3500-CHECK-GOTO-STMT):
+
+      - Flags an empty 'GO TO.' sentence lacking a target procedure-name
+
+        (IKF4015I-E, unless intended for ALTER).
+
+    * ALTER (3600-CHECK-ALTER-STMT):
+
+      - Verifies that the target name following ALTER is a procedure-name
+
+        (SYM-SECTION = 'P'), emitting IKF4031I-E if it resolves to a data item.
+
+  - Trapped Diagnostics:
+
+    * IKF4050I-E ("SYNTAX REQUIRES PROC-NAME . FOUND INLINE . STATEMENT
+
+      DISCARDED.")
+
+    * IKF4037I-E ("SYNTAX REQUIRES PROCEDURE-NAME TO FOLLOW 'THRU'.")
+
+    * IKF4036I-W ("PERFORM RANGE IS FROM <p1> TO <p2> , WHICH PRECEDES IT.")
+
+    * IKF4015I-E ("'GO TO.' ILLEGAL UNLESS ALTERED. STATEMENT DISCARDED.")
+
+    * IKF4031I-E ("PROCEDURE-NAME NOT THAT OF A SINGLE GO PARAGRAPH MAY NOT BE
+
+      ALTERED. STATEMENT DISCARDED.")
+
+
+
+2.7 File I/O Statements (OPEN, CLOSE, READ, WRITE, REWRITE)
+
+  - How it is tested:
+
+    * OPEN (3700-CHECK-OPEN-STMT): Verifies that OPEN is followed by one of the
+
+      valid COBOL-68 open modes: INPUT, OUTPUT, or I-O (EXTEND did not exist in
+
+      COBOL-68). Any other token triggers IKF4041I-E.
+
+    * CLOSE / READ / WRITE / REWRITE (3800-CHECK-IO-STMT): Verifies a valid
+
+      operand word follows the I/O verb, and for OPEN, CLOSE, and READ checks
+
+      COMM-SYM-ENTRY to confirm the operand was defined as a file-name
+
+      (SYM-CATEGORY = 'F') rather than a record or working-storage item.
+
+  - Trapped Diagnostics:
+
+    * IKF4041I-E ("SYNTAX REQUIRES 'INPUT', 'OUTPUT', OR 'I-O' AFTER OPEN.")
+
+    * IKF4042I-E ("SYNTAX REQUIRES FILE-NAME IN <verb> STATEMENT.")
+
+
+
+
+
+3. SUMMARY TABLE OF IKF4xxxI CODES TRAPPED IN PHASE 4
+
+--------------------------------------------------------------------------------
+
+  Code        Sev  Condition Trapped
+
+  ----------  ---  -------------------------------------------------------------
+
+  IKF4002I    -E   Incomplete MOVE statement (missing sender or TO target)
+
+  IKF4003I    -E   Invalid verb, unexpected token, or post-1968 COBOL-85 keyword
+
+  IKF4006I    -E   Unpaired left parenthesis '(' in sentence
+
+  IKF4007I    -E   Missing or misplaced 'TO' keyword in MOVE statement
+
+  IKF4010I    -E   Unpaired right parenthesis ')' in sentence
+
+  IKF4012I    -E   Illegal comparison between two literals in IF condition
+
+  IKF4015I    -E   Bare 'GO TO.' statement without target procedure-name
+
+  IKF4017I    -E   ELSE or OTHERWISE clause with no matching IF condition
+
+  IKF4019I    -E   Alphanumeric literal or non-numeric field in arithmetic verb
+
+  IKF4022I    -E   EXIT statement is not the sole statement in its paragraph
+
+  IKF4023I    -E   Non-numeric / non-edited receiving field in GIVING or COMPUTE
+
+  IKF4024I    -E   Fewer than two operands specified before GIVING
+
+  IKF4028I    -W   Two consecutive 'NOT' operators in conditional expression
+
+  IKF4031I    -E   ALTER target is not a valid procedure-name
+
+  IKF4036I    -W   PERFORM THRU exit paragraph precedes entry paragraph
+
+  IKF4037I    -E   Missing procedure-na
+  me after THRU / THROUGH in PERFORM
+
+  IKF4041I    -E   OPEN not followed by INPUT, OUTPUT, or I-O (e.g. EXTEND)
+
+  IKF4042I    -E   Missing or non-file identifier in OPEN, CLOSE, or READ
+
+  IKF4044I    -C   Alphanumeric literal or field moved to a numeric field
+
+  IKF4050I    -E   Inline PERFORM used (missing target procedure-name)
+
+  IKF4052I    -E   Invalid receiving target (such as a literal) in MOVE
+
+  IKF4096I    -W   Unreachable statement following unconditional GO TO / STOP
+
+================================================================================

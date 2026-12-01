@@ -1,0 +1,277 @@
+================================================================================
+
+COB68LINT - PHASE 5 SPECIFICATION (IKFPH5.CBL)
+
+CODE-GENERATION LIMITS, INTERMEDIATE ARITHMETIC TRUNCATION, AND RUNTIME BOUNDS
+
+================================================================================
+
+
+
+1. OVERVIEW
+
+--------------------------------------------------------------------------------
+
+Phase 5 (implemented in ikfph5.cbl) is the final pass of cob68lint, mirroring
+
+the code-generation and optimization phase of IBM's OS ANS COBOL-68 compiler
+
+(IKFCBL00). Whereas Phases 1-4 validate card layout, data declarations, symbol
+
+resolution, and statement syntax, Phase 5 simulates IKFCBL00's S/360-370
+
+code-generator constraints—catching zero constant divisors, silent high-order
+
+digit truncation in 18-digit intermediate arithmetic registers, oversized
+
+alphanumeric-to-numeric moves, subscript address cell overflows, and EXHIBIT
+
+operational limits before a job is ever submitted to MVS 3.8j.
+
+
+
+
+
+2. STEP-BY-STEP CHECKS AND HOW THEY ARE PERFORMED
+
+--------------------------------------------------------------------------------
+
+
+
+2.1 Subscript Address Cell Capacity (255-Cell Compiler Limit)
+
+  - How it is tested:
+
+    IBM's IKFCBL00 code generator allocates subscript address cells from a
+
+    fixed 255-entry internal table. Whenever Phase 5 encounters a left
+
+    parenthesis '(' immediately following a user word in the PROCEDURE
+
+    DIVISION (2100-TRACK-SUBSCRIPT-CELL), it looks up the identifier in
+
+    COMM-SYM-ENTRY. If the item belongs to a table (SYM-OCCURS-DIM > 0), Phase 5
+
+    increments WS-SUB-CELL-CNT. Once the count exceeds 255, an error is
+
+    emitted (guarded by WS-SUB-OVF-EMITTED so it is reported once per module).
+
+  - Trapped Diagnostic:
+
+    * IKF5016I-E ("MORE THAN 255 SUBSCRIPT ADDRESS CELLS USED. PROGRAM CANNOT
+
+      EXECUTE CORRECTLY.")
+
+
+
+2.2 Alphanumeric Sending Field > 18 Bytes Moved to Numeric Target
+
+  - How it is tested:
+
+    In 3000-CHECK-MOVE-LEN-LIMIT and 3100-SCAN-MOVE-TARGETS:
+
+    * Phase 5 determines the category and byte length of the MOVE sending
+
+      operand:
+
+      - For an alphanumeric literal ('AL'), WS-SEND-CAT = 'X' and WS-SEND-LEN
+
+        equals TOK-LEN.
+
+      - For a data-name ('WD'), Phase 5 retrieves SYM-CATEGORY and
+
+        SYM-BYTE-LEN from COMM-SYM-ENTRY.
+
+    * For every receiving target after 'TO', if the target is Numeric ('N') or
+
+      Numeric-Edited ('E') and the sender is Alphabetic ('A') or Alphanumeric
+
+      ('X') with WS-SEND-LEN > 18 bytes, Phase 5 warns that IKFCBL00 will
+
+      silently truncate all high-order bytes beyond the 18 low-order bytes.
+
+  - Trapped Diagnostic:
+
+    * IKF5004I-W ("THE ALPHANUMERIC SENDING FIELD EXCEEDS MAXIMUM PERMISSIBLE
+
+      SIZE. 18 LOW ORDER BYTES USED.")
+
+
+
+2.3 Zero Constant Divisors (DIVIDE and COMPUTE '/')
+
+  - How it is tested:
+
+    * DIVIDE Statements (4000-CHECK-ARITH-PRECISION / 4100-EVAL-ARITH-OPERAND):
+
+      - Tracks whether 'BY' or 'INTO' was specified so the divisor position is
+
+        identified accurately in both 'DIVIDE A BY <divisor>' and
+
+        'DIVIDE <divisor> INTO A' forms.
+
+      - Checks if the divisor is a figurative constant (ZERO, ZEROS, ZEROES) or
+
+        a numeric literal ('NL') whose characters consist exclusively of '0'
+
+        and '.' (verified via 8200-CHECK-ZERO-NUMERIC-LIT).
+
+    * COMPUTE Statements (5000-CHECK-COMPUTE-PRECISION / 5200-SCAN-COMPUTE-EXPR):
+
+      - Scans the right-hand side of '=' or 'EQUAL'. Whenever the division
+
+        operator '/' is immediately followed by ZERO/ZEROS/ZEROES or an
+
+        all-zero numeric literal, IKF5003I-E is emitted.
+
+  - Trapped Diagnostic:
+
+    * IKF5003I-E ("A DIVISOR IS A ZERO CONSTANT. RESULT OF DIVIDE WILL BE SET
+
+      TO ALL 9'S.")
+
+
+
+2.4 Intermediate Arithmetic Precision Truncation (18-Digit Register Limit)
+
+  - How it is tested:
+
+    IKFCBL00 performs fixed-point decimal arithmetic in intermediate work areas
+
+    capped at 18 digits (or 30 digits in certain packed intermediate paths,
+
+    truncating high-order digits when exceeded):
+
+    * For ADD, SUBTRACT, MULTIPLY, and DIVIDE (4000-CHECK-ARITH-PRECISION):
+
+      - Tracks whether operands are constants (WS-HAS-CONST-OP) or data-names
+
+        (WS-HAS-VAR-OP).
+
+      - For MULTIPLY and DIVIDE, sums operand digit lengths into
+
+        WS-CONST-DIGITS and WS-ACCUM-DIGITS; for ADD and SUBTRACT, tracks the
+
+        maximum operand digit width.
+
+    * For COMPUTE Expressions (5200-SCAN-COMPUTE-EXPR):
+
+      - Accumulates literal digit lengths (TOK-LEN) and variable digit widths
+
+        (SYM-DIGITS from COMM-SYM-ENTRY) across the arithmetic expression.
+
+    * Threshold Evaluation:
+
+      - If only constant operands were involved and total intermediate digits
+
+        exceed 18, Phase 5 emits IKF5010I-W.
+
+      - If variable data-names were involved and intermediate digits exceed
+
+        18, Phase 5 emits IKF5011I-W.
+
+  - Trapped Diagnostics:
+
+    * IKF5010I-W ("A CONSTANT INTERMEDIATE RESULT HAD TO HAVE ITS HIGH ORDER
+
+      DIGIT POSITION TRUNCATED.")
+
+    * IKF5011I-W ("AN INTERMEDIATE RESULT OR A SENDING FIELD MIGHT HAVE ITS
+
+      HIGH ORDER DIGIT POSITION TRUNCATED.")
+
+
+
+2.5 Literal-to-Literal Numeric Comparisons & Special Register Code-Gen Checks
+
+  - How it is tested:
+
+    * Numeric Literal Comparisons (6000-CHECK-IF-CODEGEN / 6100-SCAN-IF-TOKENS):
+
+      - Scans IF conditions tracking whether a numeric literal ('NL') is
+
+        followed by a relational operator (=, >, <, EQUAL, GREATER, LESS) and
+
+        another numeric literal ('NL') without an intervening identifier or
+
+        AND/OR connector.
+
+    * Special Register Misuse in Expressions:
+
+      - Flags TIME-OF-DAY or CURRENT-DATE appearing inside COMPUTE expressions
+
+        (5200-SCAN-COMPUTE-EXPR) or IF conditions (6100-SCAN-IF-TOKENS),
+
+        catching code-generation rejection of non-MOVE special register usage.
+
+  - Trapped Diagnostics:
+
+    * IKF5013I-E ("ILLEGAL COMPARISON OF TWO NUMERIC LITERALS. STATEMENT
+
+      DISCARDED.")
+
+    * IKF5015I-E ("INVALID USE OF SPECIAL REGISTER. STATEMENT DISCARDED.")
+
+
+
+2.6 EXHIBIT CHANGED Operational & Identifier Length Limits
+
+  - How it is tested:
+
+    In 7000-CHECK-EXHIBIT-LIMITS and 7100-SCAN-EXHIBIT-OPS:
+
+    * Tracks whether the 'CHANGED' modifier was specified on an EXHIBIT
+
+      debugging statement (WS-EXH-CHANGED = 'Y').
+
+    * Looks up each displayed data-name in COMM-SYM-ENTRY:
+
+      - If EXHIBIT CHANGED is active and the item's storage size
+
+        (SYM-BYTE-LEN) exceeds 256 bytes, emits IKF5017I-W (IKFCBL00 only
+
+        compares/exhibits the first 256 bytes).
+
+      - If any operand token length exceeds 120 characters, emits IKF5018I-W.
+
+  - Trapped Diagnostics:
+
+    * IKF5017I-W ("EXHIBIT CHANGED OPERAND GREATER THAN 256 BYTES. LENGTH OF
+
+      256 ASSUMED.")
+
+    * IKF5018I-W ("NAME OF IDENTIFIER IN EXHIBIT STATEMENT EXCEEDS MAXIMUM.
+
+      TRUNCATED TO 120.")
+
+
+
+
+
+3. SUMMARY TABLE OF IKF5xxxI CODES TRAPPED IN PHASE 5
+
+--------------------------------------------------------------------------------
+
+  Code        Sev  Condition Trapped
+
+  ----------  ---  -------------------------------------------------------------
+
+  IKF5003I    -E   Zero constant divisor in DIVIDE or COMPUTE '/' expression
+
+  IKF5004I    -W   Alphanumeric literal/field > 18 bytes moved to numeric target
+
+  IKF5010I    -W   Constant intermediate arithmetic result exceeds 18 digits
+
+  IKF5011I    -W   Variable intermediate arithmetic result may exceed 18 digits
+
+  IKF5013I    -E   Comparison between two numeric literals in IF condition
+
+  IKF5015I    -E   TIME-OF-DAY or CURRENT-DATE used in COMPUTE or IF expression
+
+  IKF5016I    -E   More than 255 subscript address cells referenced in program
+
+  IKF5017I    -W   EXHIBIT CHANGED operand exceeds 256-byte comparison buffer
+
+  IKF5018I    -W   Operand name in EXHIBIT statement exceeds 120 characters
+
+================================================================================

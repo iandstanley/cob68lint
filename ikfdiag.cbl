@@ -1,4 +1,4 @@
-******************************************************************
+      ******************************************************************
       * PROGRAM-ID: IKFDIAG                                            *
       * PURPOSE:    DIAGNOSTIC LOOKUP, TOKEN SLOT SUBSTITUTION, AND    *
       *             COBOL-68 EDUCATIONAL HINT FORMATTER                *

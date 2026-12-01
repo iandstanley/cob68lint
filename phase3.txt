@@ -1,0 +1,325 @@
+================================================================================
+
+COB68LINT - PHASE 3 SPECIFICATION (IKFPH3.CBL)
+
+CROSS-REFERENCE, NAME UNIQUENESS, QUALIFICATION (OF/IN), AND CORRESPONDING/SEARCH
+
+================================================================================
+
+
+
+1. OVERVIEW
+
+--------------------------------------------------------------------------------
+
+Phase 3 (implemented in ikfph3.cbl) executes after Phase 2 has populated the
+
+DATA DIVISION and FILE-CONTROL entries in COMM-SYM-ENTRY. Phase 3 locates the
+
+start of the PROCEDURE DIVISION, registers all Area A section and paragraph
+
+headers into the symbol table, resolves every user-defined identifier and
+
+qualification chain (OF / IN), validates CORRESPONDING group operations,
+
+verifies SEARCH / SEARCH ALL table targets, and enforces COBOL-68 restrictions
+
+on IBM special registers.
+
+
+
+
+
+2. STEP-BY-STEP CHECKS AND HOW THEY ARE PERFORMED
+
+--------------------------------------------------------------------------------
+
+
+
+2.1 PROCEDURE DIVISION Location & Procedure-Name Registration
+
+  - How it is tested:
+
+    * Phase 3 scans COMM-TOK-ENTRY for the adjacent token pair 'PROCEDURE'
+
+      followed by 'DIVISION', skips any optional USING header up to the
+
+      terminating period, and records the starting token index in
+
+      WS-PROC-START-IDX.
+
+    * In a dedicated pre-pass (2000-REGISTER-PROC-NAMES), Phase 3 scans all
+
+      Area A (TOK-AREA = 'A') word tokens in the PROCEDURE DIVISION (excluding
+
+      DECLARATIVES and END):
+
+      - If followed by 'SECTION', Phase 3 checks COMM-SYM-ENTRY for an
+
+        existing procedure symbol with the same name. Duplicate section names
+
+        trigger an error.
+
+      - Both section headers and paragraph names (followed by '.') are
+
+        registered in COMM-SYM-ENTRY with SYM-SECTION = 'P' and
+
+        SYM-CATEGORY = 'P' so forward references in GO TO, PERFORM, and ALTER
+
+        can be resolved across the entire program.
+
+  - Trapped Diagnostic:
+
+    * IKF1139I-E ("<section-name> DUPLICATELY DEFINED SECTION. SECTION NAME
+
+      IGNORED.")
+
+
+
+2.2 COBOL-68 Reserved Word & Figurative Constant Filtering
+
+  - How it is tested:
+
+    During the PROCEDURE DIVISION cross-reference pass (3000-XREF-PROCEDURE-
+
+    TOKENS), Phase 3 skips sentence periods, punctuation, literals, and Area A
+
+    headers, and tracks the active statement verb (WS-CUR-VERB). Each user-word
+
+    candidate is tested via binary search (SEARCH ALL) against the sorted
+
+    125-entry COBOL-68 reserved word and figurative constant table
+
+    (WS-RESERVED-TABLE). Reserved words update WS-CUR-VERB when applicable and
+
+    bypass symbol table lookup.
+
+  - Trapped Diagnostic:
+
+    * Prevents false-positive IKF3001I errors on valid COBOL-68 verbs, clauses,
+
+      and figurative constants (SPACE, SPACES, ZERO, ZEROS, ZEROES, HIGH-VALUE,
+
+      LOW-VALUE, QUOTE, ALL).
+
+
+
+2.3 Special Register Usage Enforcement (TIME-OF-DAY & CURRENT-DATE)
+
+  - How it is tested:
+
+    IBM OS/360-370 COBOL-68 provides the 6-byte TIME-OF-DAY and 8-byte
+
+    CURRENT-DATE special registers, but strictly restricts where they may
+
+    appear:
+
+    * When TIME-OF-DAY or CURRENT-DATE is encountered, Phase 3 inspects
+
+      WS-CUR-VERB.
+
+    * If the active verb is ACCEPT, DISPLAY, or EXHIBIT, Phase 3 emits IKF3028I.
+
+    * If the active verb is anything other than MOVE (for example, ADD,
+
+      COMPUTE, IF, or STRING), Phase 3 emits IKF3018I.
+
+  - Trapped Diagnostics:
+
+    * IKF3028I-E ("SPECIAL REGISTERS MAY NOT BE USED WITH ACCEPT, DISPLAY OR
+
+      EXHIBIT VERBS. ***.")
+
+    * IKF3018I-E ("SPECIAL REGISTERS TIME-OF-DAY OR CURRENT-DATE MAY ONLY BE
+
+      USED IN THE MOVE STATEMENT. ***.")
+
+
+
+2.4 Unqualified Identifier Resolution & Uniqueness Checking
+
+  - How it is tested:
+
+    When a user word is not followed by 'OF' or 'IN', Phase 3 scans all entries
+
+    in COMM-SYM-ENTRY (4200-RESOLVE-UNQUALIFIED) counting exact name matches:
+
+    * 0 matches: The data-name, file-name, condition-name (88), or procedure-
+
+      name was never declared in the program.
+
+    * 1 match: Valid unique reference.
+
+    * >1 matches: Duplicate data-name or paragraph-name referenced without
+
+      qualification.
+
+  - Trapped Diagnostics:
+
+    * IKF3001I-E ("<identifier> NOT DEFINED. ***.")
+
+    * IKF3002I-E ("<identifier> NOT UNIQUE. ***.")
+
+
+
+2.5 Qualified Reference Resolution (OF / IN Ancestor Chain Walking)
+
+  - How it is tested:
+
+    When a user word is followed by one or more 'OF <qualifier>' or
+
+    'IN <qualifier>' pairs (up to 10 levels deep, stored in WS-QUAL-NAME):
+
+    1. Highest-Level Qualifier Check: Phase 3 first verifies that the highest-
+
+       level qualifier (WS-Q-WORD(WS-QUAL-CNT)) exists anywhere in
+
+       COMM-SYM-ENTRY. If absent, IKF3003I is emitted immediately.
+
+    2. Ancestor Chain Traversal: For every symbol in COMM-SYM-ENTRY whose
+
+       SYM-NAME matches the target identifier (WS-TARGET-NAME), Phase 3 walks
+
+       upward through SYM-PARENT-IDX links (4320-WALK-ANCESTORS) verifying that
+
+       every specified qualifier appears in ascending hierarchical order.
+
+    3. Match Count Evaluation:
+
+       - 0 matching hierarchy paths: The target identifier exists, but is not
+
+         subordinate to the named qualifier chain (IKF3006I).
+
+       - >1 matching hierarchy paths: Even with the provided qualifiers, the
+
+         reference remains ambiguous (IKF3007I).
+
+  - Trapped Diagnostics:
+
+    * IKF3003I-E ("HIGHEST LEVEL QUALIFIER <qual> NOT DEFINED. ***.")
+
+    * IKF3006I-E ("<identifier> NOT DEFINED AS PART OF <qual> . ***.")
+
+    * IKF3007I-E ("<identifier> NOT UNIQUELY QUALIFIED BY <qual> . DISCARDED.")
+
+
+
+2.6 CORRESPONDING (CORR) Statement Validation
+
+  - How it is tested:
+
+    When MOVE, ADD, or SUBTRACT is immediately followed by CORR or
+
+    CORRESPONDING, Phase 3 invokes 5000-CHECK-CORRESPONDING:
+
+    * Checks preposition syntax between operand-1 and operand-2: 'TO' is
+
+      required for MOVE CORRESPONDING, whereas 'TO' in ADD/SUBTRACT
+
+      CORRESPONDING is flagged as superfluous (IKF3010I-W).
+
+    * Verifies operand-2 is present (IKF3026I-E if omitted).
+
+    * Looks up both operand-1 and operand-2 in COMM-SYM-ENTRY and verifies
+
+      that both are defined group items (SYM-CATEGORY = 'G'). Elementary
+
+      items or undefined names trigger IKF3008I-E (operand-1) or IKF3009I-E
+
+      (operand-2).
+
+    * Inspects all immediate subordinate fields of operand-1 (excluding FILLER
+
+      and level 88 items):
+
+      - Flags any subordinate field defined with USAGE IS INDEX or an OCCURS
+
+        clause, which COBOL-68 excludes from CORRESPONDING (IKF3023I-W).
+
+      - Counts matching subordinate data-names under operand-2. If zero
+
+        corresponding pairs exist between the two groups, emits IKF3011I-E.
+
+  - Trapped Diagnostics:
+
+    * IKF3010I-W ("SUPERFLUOUS 'TO' IGNORED IN <verb> CORRESPONDING STATEMENT.")
+
+    * IKF3026I-E ("IDENTIFIER-2 OMITTED IN <verb> CORRESPONDING STATEMENT. ***.")
+
+    * IKF3008I-E ("<op1> NOT VALID AS IDENTIFIER-1 IN <verb> CORRESPONDING
+
+      STATEMENT. ***.")
+
+    * IKF3009I-E ("<op2> NOT VALID AS IDENTIFIER-2 IN <verb> CORRESPONDING
+
+      STATEMENT. ***.")
+
+    * IKF3023I-W ("ITEMS CONTAINING THE USAGE IS INDEX, REDEFINES, RENAMES OR
+
+      OCCURS CLAUSES DO NOT QUALIFY AS CORRESPONDING IDENTIFIERS.")
+
+    * IKF3011I-E ("NO CORRESPONDENCE FOUND BETWEEN IDENTIFIER-1 AND <op2> .")
+
+
+
+2.7 SEARCH and SEARCH ALL Table Target Validation
+
+  - How it is tested:
+
+    When the SEARCH verb is encountered (6000-CHECK-SEARCH-STMT), Phase 3 skips
+
+    optional 'ALL' and looks up the target identifier in COMM-SYM-ENTRY. If
+
+    the identifier is undefined or its SYM-OCCURS-DIM is 0 (not a table),
+
+    Phase 3 emits IKF3022I-E.
+
+  - Trapped Diagnostic:
+
+    * IKF3022I-E ("<identifier> NOT VALID AS IDENTIFIER-1 IN SEARCH STATEMENT.
+
+      ***.")
+
+
+
+
+
+3. SUMMARY TABLE OF DIAGNOSTIC CODES TRAPPED IN PHASE 3
+
+--------------------------------------------------------------------------------
+
+  Code        Sev  Condition Trapped
+
+  ----------  ---  -------------------------------------------------------------
+
+  IKF1139I    -E   Duplicate SECTION name defined in PROCEDURE DIVISION
+
+  IKF3001I    -E   Unqualified data-name, file-name, or procedure-name undefined
+
+  IKF3002I    -E   Unqualified identifier defined multiple times (not unique)
+
+  IKF3003I    -E   Highest-level qualifier in OF/IN chain is not defined
+
+  IKF3006I    -E   Identifier is not subordinate to the specified OF/IN qualifier
+
+  IKF3007I    -E   Identifier remains ambiguous even with the given qualifiers
+
+  IKF3008I    -E   Identifier-1 in CORRESPONDING is undefined or not a group item
+
+  IKF3009I    -E   Identifier-2 in CORRESPONDING is undefined or not a group item
+
+  IKF3010I    -W   Superfluous 'TO' keyword used in ADD/SUBTRACT CORRESPONDING
+
+  IKF3011I    -E   No matching subordinate data-names found in CORRESPONDING
+
+  IKF3018I    -E   TIME-OF-DAY or CURRENT-DATE used outside a MOVE statement
+
+  IKF3022I    -E   Identifier-1 in SEARCH / SEARCH ALL lacks an OCCURS clause
+
+  IKF3023I    -W   Subordinate item with INDEX or OCCURS excluded from CORR
+
+  IKF3026I    -E   Missing Identifier-2 in CORRESPONDING statement
+
+  IKF3028I    -E   Special register used in ACCEPT, DISPLAY, or EXHIBIT
+
+================================================================================

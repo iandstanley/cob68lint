@@ -1,0 +1,64 @@
+flowchart TD
+Start([Start: cob68lint CLI Invocation]) --> Init["1000-INIT-AND-PARSE-CLI
+
+
+
+Parse file path & flags (-NOSEQ, -QUOTE, -I)"]
+Init --> CheckArgs{Valid CLI args
+
+
+
+& help flag?}
+CheckArgs -- "--help / -h / /?" --> PrintHelp[Print CLI Usage] --> Exit0([Exit RC=0])
+CheckArgs -- "Missing args" --> PrintErr[Print Usage Error] --> Exit16([Exit RC=16])
+CheckArgs -- "Valid" --> OpenFile["2000-LOAD-SOURCE-FILE
+
+
+
+Open input file (UT-S-SYSIN)"]
+
+OpenFile --> FileOK{File opened<br/>& non-empty?}
+FileOK -- "Open Error" --> FileErr[Emit COB68LINT-F] --> Exit16
+FileOK -- "Empty File" --> EmptyErr[Emit COB68LINT-W] --> Exit4([Exit RC=4])
+FileOK -- "OK" --> LoadCards["2100-STORE-SOURCE-CARD<br/>Strip CR/LF, slice cols 1-80<br/>Flag lines > 80 cols (IKF1083I-W)"]
+
+LoadCards --> CommArea[("IKF-COMM-AREA<br/>(ikfcomm.cpy)<br/>Cards, Tokens & Symbols")]
+
+subgraph Pipeline ["5-Phase IKFCBL00 Static Analysis Pipeline"]
+    direction TB
+    P1["Phase 1: IKFPH1 (IKF1xxxI)<br/>Sequence numbers, Col 7 indicators,<br/>continuations, Area A/B & tokenizer"]
+    P2["Phase 2: IKFPH2 (IKF2xxxI)<br/>Division order, SELECT/ASSIGN,<br/>PICTURE strings, REDEFINES, OCCURS"]
+    P3["Phase 3: IKFPH3 (IKF3xxxI)<br/>Proc-name registration, OF/IN chains,<br/>uniqueness, CORRESPONDING & SEARCH"]
+    P4["Phase 4: IKFPH4 (IKF4xxxI)<br/>PROCEDURE verbs, COBOL-74/85 guardrails,<br/>operand types, PERFORM/GO/ALTER/IO"]
+    P5["Phase 5: IKFPH5 (IKF5xxxI)<br/>Zero divisors, >18-digit truncation,<br/>subscript cell cap & EXHIBIT bounds"]
+
+    P1 --> Abort1{Abort?}
+    Abort1 -- No --> P2 --> Abort2{Abort?}
+    Abort2 -- No --> P3 --> Abort3{Abort?}
+    Abort3 -- No --> P4 --> Abort4{Abort?}
+    Abort4 -- No --> P5
+end
+
+CommArea <--> Pipeline
+
+subgraph DiagEngine ["Central Diagnostic & Hint Engine (IKFDIAG)"]
+    direction TB
+    D1["Receive (Code, Sev, Line, Tok1, Tok2)"]
+    D2["Update W/C/E/D counts & Max Severity"]
+    D3["SEARCH ALL ikferrs.cpy (555 MVS msgs)<br/>Substitute '' runtime token slots"]
+    D4["SEARCH ALL ikfhints.cpy<br/>Append 1-2 sentence COBOL-68 TIP"]
+    D5["Emit formatted output to STDOUT"]
+    D1 --> D2 --> D3 --> D4 --> D5
+end
+
+Pipeline -. "CALL 'IKFDIAG'" .-> DiagEngine
+
+P5 --> Finalize
+Abort1 -- Yes --> Finalize
+Abort2 -- Yes --> Finalize
+Abort3 -- Yes --> Finalize
+Abort4 -- Yes --> Finalize
+
+Finalize["4000-FINALIZE-AND-REPORT<br/>Print W/C/E/D summary to STDOUT<br/>Map max severity to MVS RETURN-CODE"]
+Finalize --> ExitCode([Exit Process: RC=0 / 4 / 8 / 12 / 16])
+

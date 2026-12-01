@@ -1,0 +1,435 @@
+================================================================================
+
+COB68LINT - PHASE 2 SPECIFICATION (IKFPH2.CBL)
+
+ENVIRONMENT & DATA DIVISION PARSER, PICTURE VALIDATOR, AND SYMBOL BUILDER
+
+================================================================================
+
+
+
+1. OVERVIEW
+
+--------------------------------------------------------------------------------
+
+Phase 2 (implemented in ikfph2.cbl) consumes the flat token stream produced by
+
+Phase 1 (COMM-TOK-ENTRY) from the start of the source deck up to the
+
+PROCEDURE DIVISION header. It enforces IBM OS ANS COBOL-68 (IKFCBL00) division
+
+and section ordering, parses ENVIRONMENT DIVISION file-control entries,
+
+validates DATA DIVISION level hierarchies, PICTURE strings, USAGE clauses,
+
+REDEFINES/OCCURS/VALUE rules, and populates COMM-SYM-ENTRY with exact MVS
+
+storage attributes for Phases 3, 4, and 5.
+
+
+
+
+
+2. STEP-BY-STEP CHECKS AND HOW THEY ARE PERFORMED
+
+--------------------------------------------------------------------------------
+
+
+
+2.1 Division Ordering & Mandatory Header Validation
+
+  - How it is tested:
+
+    Phase 2 tracks division state flags (WS-SEEN-ID, WS-SEEN-ENV, WS-SEEN-DATA,
+
+    WS-SEEN-PROC) as it encounters IDENTIFICATION, ENVIRONMENT, DATA, and
+
+    PROCEDURE headers:
+
+    * Any token appearing before IDENTIFICATION DIVISION triggers a missing
+
+      identification header diagnostic.
+
+    * Duplicate or out-of-order IDENTIFICATION, ENVIRONMENT, or DATA headers
+
+      (for example, ENVIRONMENT appearing after DATA or PROCEDURE) trigger
+
+      order diagnostics.
+
+    * Each division header is checked for the reserved word DIVISION and a
+
+      terminating period.
+
+    * At the end of Phase 2 (9000-FINALIZE-PHASE-2), Phase 2 verifies that
+
+      both PROGRAM-ID and ENVIRONMENT DIVISION were encountered.
+
+  - Trapped Diagnostics:
+
+    * IKF1129I-E ("DELETED/EXTRANEOUS, MISSING OR MISPLACED ID DIV. HEADER.")
+
+    * IKF1005I-E ("INVALID ORDER IN ENVIRONMENT DIVISION. SKIPPING TO NEXT
+
+      DIVISION.")
+
+    * IKF1130I-E ("<div-name> DIV. HEADER MISSING.")
+
+    * IKF1095I-W ("WORD 'SECTION' OR 'DIVISION' MISSING. ASSUMED PRESENT.")
+
+    * IKF1097I-E ("PROGRAM-ID MISSING OR MISPLACED.")
+
+    * IKF1128I-E ("FOUND <word> . EXPECTING ENVIRONMENT.")
+
+
+
+2.2 IDENTIFICATION DIVISION & PROGRAM-ID Margin Check
+
+  - How it is tested:
+
+    Inside IDENTIFICATION DIVISION, Phase 2 scans for PROGRAM-ID, sets
+
+    WS-SEEN-PROGID = 'Y', and verifies that PROGRAM-ID starts in Area A
+
+    (TOK-AREA = 'A', columns 8-11).
+
+  - Trapped Diagnostic:
+
+    * IKF1086I-W ("PROGRAM-ID SHOULD BEGIN A-MARGIN.")
+
+
+
+2.3 ENVIRONMENT DIVISION: SELECT & ASSIGN System-Name Checks
+
+  - How it is tested:
+
+    Inside ENVIRONMENT DIVISION, Phase 2 parses each SELECT sentence up to its
+
+    terminating period:
+
+    * Extracts the internal COBOL file-name (skipping optional OPTIONAL
+
+      keyword) and registers it in COMM-SYM-ENTRY with SYM-CATEGORY = 'F'.
+
+      If the file-name is missing or not a valid user word, an error is
+
+      emitted.
+
+    * Verifies the presence of an ASSIGN [TO] clause.
+
+    * Validates the external MVS system-name prefix against IBM OS/360-370
+
+      device class conventions: UT- (utility/sequential), DA- (direct-access),
+
+      or UR- (unit-record). Any other prefix is flagged as an invalid
+
+      system-name.
+
+  - Trapped Diagnostics:
+
+    * IKF1055I-E ("VALID FILE-NAME NOT PRESENT. DESCRIPTION IGNORED.")
+
+    * IKF1042I-C ("ASSIGN CLAUSE MISSING IN SELECT. CONTINUING.")
+
+    * IKF1132I-E ("INVALID SYSTEM-NAME. SKIPPING TO NEXT CLAUSE.")
+
+
+
+2.4 DATA DIVISION Sections & FD/SD Entry Checks
+
+  - How it is tested:
+
+    * Section Headers: Recognizes FILE, WORKING-STORAGE, LINKAGE, and REPORT
+
+      SECTION headers, checks that they begin in Area A (columns 8-11), and
+
+      resets the active level hierarchy stack (WS-STK-TOP = 0).
+
+    * FD / SD Entries: Sets WS-IN-FD-ENTRY = 'Y', scans FD/SD clauses up to
+
+      the terminating period to check for a mandatory LABEL RECORDS clause,
+
+      and tracks whether at least one level 01 record description follows
+
+      before the next FD/SD, section, or PROCEDURE DIVISION.
+
+  - Trapped Diagnostics:
+
+    * IKF1086I-W ("<section> SHOULD BEGIN A-MARGIN.")
+
+    * IKF2133I-W ("LABEL RECORDS CLAUSE MISSING. DD CARD OPTION WILL BE TAKEN.")
+
+    * IKF2183I-E ("NO LEVEL 01 FOR FD OR SD.")
+
+
+
+2.5 Level Number Validation, Margins & Hierarchy Rules
+
+  - How it is tested:
+
+    Every numeric token starting a data description entry is parsed into an
+
+    integer (WS-LVL-NUM) and checked against COBOL-68 hierarchy rules:
+
+    * Valid Range: Level numbers must be 01-49, 66, 77, or 88. Zero or any
+
+      other number > 49 skips to the next period.
+
+    * Margin Alignment: Levels 01 and 77 must begin in Area A (columns 8-11);
+
+      levels 02-49, 66, and 88 must begin in Area B (columns 12-72).
+
+    * Section Constraints: Level 77 items are illegal inside FILE SECTION
+
+      (auto-promoted to 01 with a warning). Level 88 condition-names must
+
+      follow a valid 01-49 or 77 parent item. The first record item in a
+
+      section cannot be 02-49 without a preceding 01.
+
+    * Elementary Parent Guard: Using an ancestor stack (WS-STK-ENTRY), Phase 2
+
+      checks whether a subordinate item (02-49) is declared beneath a parent
+
+      item that already has a PICTURE clause.
+
+  - Trapped Diagnostics:
+
+    * IKF1001I-E ("NUMERIC LITERAL NOT RECOGNIZED AS LEVEL NUMBER...")
+
+    * IKF1086I-W ("<level> SHOULD BEGIN A-MARGIN.")
+
+    * IKF1087I-W ("'<level>' SHOULD NOT BEGIN A-MARGIN.")
+
+    * IKF2030I-W ("77 ITEM PRECEDED BY 01-49 ITEM OR 77 IN FILE SECTION. 77
+
+      CHANGED TO 01.")
+
+    * IKF2031I-E ("88 ITEM MUST BE PRECEDED BY 01-49 OR 77 ITEM. 88 CHANGED
+
+      TO 01.")
+
+    * IKF2029I-W ("FIRST NON 77, 88 ITEM IN SECTION IS NOT AN 01. THIS ITEM
+
+      WAS CHANGED TO 01.")
+
+    * IKF2225I-E ("ITEM SUBORDINATE TO ITEM WITH PICTURE CLAUSE.")
+
+
+
+2.6 PICTURE String Reconstruction, Syntax & Storage Calculation
+
+  - How it is tested:
+
+    Because Phase 1 tokenizes '(' and ')' separately, Phase 2 stitches all
+
+    adjacent PICTURE tokens (e.g., 'S', '9', '(', '5', ')', 'V', '99') into
+
+    WS-PIC-STR until a period or subsequent data clause keyword is reached:
+
+    * Checks that the stitched PICTURE string does not exceed 30 characters.
+
+    * Expands parenthesized repeat factors (e.g., X(10), 9(5)); a zero repeat
+
+      factor like 9(0) triggers a warning and defaults to 1.
+
+    * Counts digit positions ('9', 'Z', '*'), alphabetic/alphanumeric symbols
+
+      ('A', 'X'), edit symbols ('.', ',', '$', '+', '-', 'B', '0', '/'),
+
+      implied decimal points ('V'), and signs ('S').
+
+    * Rejects multiple 'V' or 'S' characters, multiple decimal points ('.'),
+
+      unrecognized PICTURE characters, and digit counts exceeding 18.
+
+    * Classifies the item category into Group ('G'), Alphabetic ('A'),
+
+      Alphanumeric ('X'), Numeric ('N'), or Numeric-Edited ('E'), and computes
+
+      exact MVS storage byte length:
+
+        - DISPLAY: 1 byte per character/digit
+
+        - COMP / COMPUTATIONAL (Binary): 2 bytes (1-4 digits), 4 bytes (5-9
+
+          digits), or 8 bytes (10-18 digits)
+
+        - COMP-3 / COMPUTATIONAL-3 (Packed Decimal): INTEGER((digits + 2) / 2)
+
+        - COMP-1 / COMP-2 / INDEX: 4, 8, and 4 bytes respectively (flagging any
+
+          PICTURE clause attached to COMP-1, COMP-2, or INDEX items).
+
+  - Trapped Diagnostics:
+
+    * IKF1085I-W ("WORD OR PICTURE EXCEEDS 30 CHARACTERS.")
+
+    * IKF2186I-W ("PICTURE DUPLICATION FACTOR IS ZERO. ASSUMING ONE...")
+
+    * IKF2144I-W ("NUMERIC PICTURE - MORE THAN ONE V OR S. ASSUMED ONE.")
+
+    * IKF2096I-E ("DECIMAL POINT MAY ONLY APPEAR ONCE IN A PICTURE...")
+
+    * IKF2039I-E ("PICTURE CONFIGURATION ILLEGAL.")
+
+    * IKF2075I-E ("NUMERIC PICTURE - DIGIT LENGTH GT 18.")
+
+    * IKF2113I-W ("ITEM WITH USAGE OF COMPUTATIONAL-1 OR COMPUTATIONAL-2 HAS
+
+      PICTURE CLAUSE. CLAUSE IGNORED.")
+
+    * IKF2114I-W ("ONLY THE SYNCHRONIZED CLAUSE IS ALLOWED FOR A USAGE IS
+
+      INDEX ITEM. CLAUSE IGNORED.")
+
+
+
+2.7 OCCURS, REDEFINES, Group Clauses & VALUE Validation
+
+  - How it is tested:
+
+    * OCCURS: Rejects OCCURS on level 01 or 77 entries, flags OCCURS 0 TIMES,
+
+      and accumulates nested OCCURS depth through the hierarchy stack,
+
+      enforcing COBOL-68's maximum of 3 subscripting dimensions.
+
+    * REDEFINES: Compares the REDEFINES object name and level number against
+
+      the immediately preceding sibling entry on the hierarchy stack
+
+      (WS-LAST-SIB-IDX and WS-LAST-SIB-LVL).
+
+    * Group Item Restrictions: Flags JUSTIFIED or BLANK WHEN ZERO clauses
+
+      applied to group items.
+
+    * VALUE Clause Checks:
+
+      - Rejects VALUE clauses on non-88 items in FILE or LINKAGE SECTION.
+
+      - Rejects VALUE clauses on items with OCCURS or REDEFINES.
+
+      - Checks literal type conformance: alphanumeric literal in a numeric
+
+        item or numeric literal in an alphabetic/alphanumeric item.
+
+  - Trapped Diagnostics:
+
+    * IKF2043I-W ("01 OR 77 LEVEL HAS AN OCCURS CLAUSE. CLAUSE DELETED.")
+
+    * IKF2224I-W ("'OCCURS 0 TIMES' ... IS ILLEGAL. 1 OCCURRENCE ASSUMED.")
+
+    * IKF2042I-W ("THIS ITEM CAUSES OVER 3 LEVELS OF SUBSCRIPTING.")
+
+    * IKF2122I-W ("REDEFINES SUBJECT LEVEL NUMBER NOT EQUAL TO REDEFINES
+
+      OBJECT LEVEL NUMBER OR OBJECT NOT IMMEDIATELY PRECEDING SUBJECT.")
+
+    * IKF2036I-W ("GROUP ITEM HAS JUSTIFIED CLAUSE. CLAUSE DELETED.")
+
+    * IKF2035I-W ("GROUP ITEM HAS BLANK WHEN ZERO CLAUSE. CLAUSE DELETED.")
+
+    * IKF2125I-W ("VALUE CLAUSE TREATED AS COMMENTS FOR ITEMS IN FILE SECTION
+
+      AND LINKAGE SECTION.")
+
+    * IKF2149I-W ("VALUE CLAUSE SPECIFIED FOR ITEM WITH OCCURS...")
+
+    * IKF2119I-W ("VALUE CLAUSE SPECIFIED FOR AN ITEM IN A REDEFINES GROUP.")
+
+    * IKF2129I-W ("VALUE CLAUSE LITERAL DOES NOT CONFORM TO PICTURE. CHANGED
+
+      TO ZERO.")
+
+    * IKF2128I-W ("VALUE CLAUSE LITERAL DOES NOT CONFORM TO PICTURE. CHANGED
+
+      TO BLANKS.")
+
+
+
+
+
+3. SUMMARY TABLE OF DIAGNOSTIC CODES TRAPPED IN PHASE 2
+
+--------------------------------------------------------------------------------
+
+  Code        Sev  Condition Trapped
+
+  ----------  ---  -------------------------------------------------------------
+
+  IKF1001I    -E   Invalid data description level number (not 01-49, 66, 77, 88)
+
+  IKF1005I    -E   ENVIRONMENT DIVISION header out of sequence
+
+  IKF1042I    -C   SELECT sentence missing mandatory ASSIGN clause
+
+  IKF1055I    -E   SELECT sentence missing valid COBOL file-name
+
+  IKF1085I    -W   Stitched PICTURE character string exceeds 30 characters
+
+  IKF1086I    -W   PROGRAM-ID, DATA section header, or 01/77 not in Area A
+
+  IKF1087I    -W   Level 02-49, 66, or 88 placed in Area A (columns 8-11)
+
+  IKF1095I    -W   Missing 'DIVISION' keyword after division name
+
+  IKF1097I    -E   Missing or misplaced PROGRAM-ID paragraph
+
+  IKF1128I    -E   Missing ENVIRONMENT DIVISION
+
+  IKF1129I    -E   Missing, duplicate, or misplaced IDENTIFICATION DIVISION
+
+  IKF1130I    -E   DATA DIVISION header missing or out of order
+
+  IKF1132I    -E   ASSIGN system-name does not begin with UT-, DA-, or UR-
+
+  IKF2029I    -W   First item in DATA section is 02-49 instead of 01 or 77
+
+  IKF2030I    -W   Level 77 item declared inside FILE SECTION
+
+  IKF2031I    -E   Level 88 condition-name with no preceding 01-49 or 77 item
+
+  IKF2035I    -W   BLANK WHEN ZERO clause specified on a group item
+
+  IKF2036I    -W   JUSTIFIED clause specified on a group or 01 item
+
+  IKF2039I    -E   Unrecognized character in PICTURE string
+
+  IKF2042I    -W   Nested OCCURS depth exceeds 3 levels of subscripting
+
+  IKF2043I    -W   OCCURS clause specified on level 01 or 77 item
+
+  IKF2075I    -E   Numeric PICTURE defines more than 18 digit positions
+
+  IKF2096I    -E   More than one decimal point '.' in PICTURE string
+
+  IKF2113I    -W   PICTURE clause specified on COMP-1 or COMP-2 item
+
+  IKF2114I    -W   PICTURE clause specified on USAGE IS INDEX item
+
+  IKF2119I    -W   VALUE clause specified on an item with REDEFINES
+
+  IKF2122I    -W   REDEFINES target missing, wrong level, or not adjacent sibling
+
+  IKF2125I    -W   VALUE clause on non-88 item in FILE or LINKAGE SECTION
+
+  IKF2128I    -W   Numeric VALUE literal assigned to alphabetic/alphanumeric PIC
+
+  IKF2129I    -W   Alphanumeric VALUE literal assigned to numeric PICTURE
+
+  IKF2133I    -W   FD/SD entry missing LABEL RECORDS clause
+
+  IKF2144I    -W   More than one 'V' or 'S' in numeric PICTURE string
+
+  IKF2149I    -W   VALUE clause specified on an item with OCCURS
+
+  IKF2183I    -E   FD or SD entry has no subordinate 01 record description
+
+  IKF2186I    -W   Zero repeat factor (0) in PICTURE clause
+
+  IKF2224I    -W   OCCURS 0 TIMES specified
+
+  IKF2225I    -E   Subordinate level declared beneath an item with a PICTURE
+
+================================================================================

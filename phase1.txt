@@ -1,0 +1,381 @@
+================================================================================
+
+COB68LINT - PHASE 1 SPECIFICATION (IKFPH1.CBL)
+
+LEXER, CARD BOUNDARIES, MARGINS, SEQUENCE, AND CONTINUATION RULES (IKF1xxxI)
+
+================================================================================
+
+
+
+1. OVERVIEW
+
+--------------------------------------------------------------------------------
+
+Phase 1 (implemented in ikfph1.cbl) mirrors the first pass of IBM's OS ANS
+
+COBOL-68 compiler (IKFCBL00). It processes the raw 80-column card images loaded
+
+into COMM-LINE-ENTRY by cob68lint.cbl, enforces IBM punched-card formatting and
+
+lexical rules, converts valid source text into a normalized stream of typed
+
+tokens in COMM-TOK-ENTRY, and emits IKF1xxxI diagnostics via IKFDIAG.
+
+
+
+Phase 1 operates strictly on columns 1 through 72 of each 80-byte record;
+
+columns 73 through 80 (the Identification Area) are ignored during tokenization.
+
+
+
+
+
+2. STEP-BY-STEP CHECKS AND HOW THEY ARE PERFORMED
+
+--------------------------------------------------------------------------------
+
+
+
+2.1 Sequence Number Monotonicity (Columns 1-6)
+
+  - How it is tested:
+
+    When the -NOSEQ flag is not active (COMM-OPT-SEQ-CHECK = 'Y'), Phase 1
+
+    inspects SRC-SEQ-AREA (columns 1-6) of every source card. If the field is
+
+    non-blank, it compares the current 6-character sequence string against the
+
+    last non-blank sequence string (WS-PREV-SEQ) using EBCDIC/ASCII collating
+
+    comparison (WS-CUR-SEQ <= WS-PREV-SEQ). Blank sequence fields are skipped
+
+    without resetting WS-PREV-SEQ.
+
+  - Trapped Diagnostic:
+
+    * IKF1100I-W ("<count> SEQUENCE ERRORS IN SOURCE PROGRAM.")
+
+      Emitted once at the end of Phase 1 (9000-FINALIZE-PHASE-1) with the total
+
+      number of out-of-sequence cards substituted into the runtime slot.
+
+
+
+2.2 Column 7 Indicator Area Validation
+
+  - How it is tested:
+
+    Before scanning columns 8-72, Phase 1 inspects SRC-INDICATOR (column 7):
+
+    * '*' or '/': Treated as a comment or page-eject card; columns 8-72 are
+
+      skipped immediately without tokenization.
+
+    * ' ' (space): Normal source line. If an alphanumeric literal was left
+
+      open on the previous card (WS-IN-ALPHA-LIT = 'Y'), Phase 1 flags an
+
+      unterminated continuation and flushes the open literal before scanning.
+
+    * '-' (hyphen): Continuation line (see Section 2.3).
+
+    * 'D': Debugging line (accepted as valid COBOL indicator).
+
+    * Any other character: Rejected as an invalid indicator character, and the
+
+      remainder of the card is skipped.
+
+  - Trapped Diagnostics:
+
+    * IKF1083I-E ("ILLEGAL CHARACTER. SCAN RESUMED AT NEXT VALID CHARACTER.")
+
+      Emitted when column 7 contains an unrecognized indicator character.
+
+    * IKF1098I-E ("ALPHA LITERAL NOT CONTINUED WITH HYPHEN AND QUOTE. END
+
+      LITERAL ON LAST CARD.")
+
+      Emitted when an unclosed alphanumeric literal is followed by a card
+
+      that does not have '-' in column 7.
+
+
+
+2.3 Continuation Card Handling ('-' in Column 7)
+
+  - How it is tested:
+
+    When column 7 contains '-':
+
+    * If continuing an open alphanumeric literal (WS-IN-ALPHA-LIT = 'Y'):
+
+      Phase 1 scans forward from column 8 to find the first non-blank
+
+      character. That character must be the active quote delimiter (' or ").
+
+      If no quote is found before column 73, or if another character appears
+
+      first, IKF1098I-E is emitted and the literal is closed. If the opening
+
+      continuation quote is placed in columns 8-11 (Area A) rather than
+
+      columns 12-72 (Area B), Phase 1 warns and continues scanning after the
+
+      quote.
+
+    * If not continuing an alphanumeric literal (WS-IN-ALPHA-LIT = 'N'):
+
+      Phase 1 checks SRC-AREA-A (columns 8-11). Continuing a non-literal word
+
+      into Area A is illegal in COBOL-68; scanning begins at column 12.
+
+  - Trapped Diagnostics:
+
+    * IKF1098I-E ("ALPHA LITERAL NOT CONTINUED WITH HYPHEN AND QUOTE. END
+
+      LITERAL ON LAST CARD.")
+
+    * IKF1077I-W ("ALPHANUMERIC LIT CONTINUES IN A-MARGIN. ASSUME B-MARGIN.")
+
+    * IKF1160I-W ("CONTINUATION OF WORD FOUND IN A-MARGIN. IGNORED.")
+
+
+
+2.4 Misplaced Comment Asterisks in Area A/B
+
+  - How it is tested:
+
+    During token scanning in columns 8-72, if an asterisk ('*') is encountered
+
+    at the start of a line or immediately following a sentence-ending period
+
+    (WS-LAST-TOK-TYPE = 'PE' or SPACES), Phase 1 recognizes that the author
+
+    placed a comment '*' in column 8+ instead of column 7. It emits an error
+
+    and skips the rest of the card (cols 8-72) to prevent cascading syntax
+
+    errors from prose words.
+
+  - Trapped Diagnostic:
+
+    * IKF1004I-E ("INVALID WORD '*' . SKIPPING TO NEXT RECOGNIZABLE WORD.")
+
+
+
+2.5 Alphanumeric Literal Scanning & Length Limits
+
+  - How it is tested:
+
+    Triggered when the active delimiter (' for APOST, " for QUOTE) is read.
+
+    * If the opening quote starts in Area A (columns 8-11), an Area B margin
+
+      warning is issued.
+
+    * Characters are accumulated into WS-BUF-TEXT until a single closing quote
+
+      is reached. Adjacent doubled quotes ('' or "") are collapsed into a
+
+      single embedded quote character.
+
+    * If the literal exceeds 120 characters, characters beyond byte 120 are
+
+      truncated and a warning is emitted once per literal.
+
+    * If column 72 is reached without a closing quote, WS-IN-ALPHA-LIT stays
+
+      'Y' so the next card is checked for a '-' continuation in column 7.
+
+  - Trapped Diagnostics:
+
+    * IKF1087I-W ("'LITERAL' SHOULD NOT BEGIN A-MARGIN.")
+
+    * IKF1076I-W ("ALPHANUMERIC LIT EXCEEDS 120 CHARACTERS. TRUNCATED TO 120.")
+
+
+
+2.6 Punctuation Spacing Rules (Periods, Commas, Parentheses)
+
+  - How it is tested:
+
+    IBM MVT COBOL enforces strict spacing around punctuation marks:
+
+    * Period ('.'): Checks column WS-COL - 1 for a space (illegal) and column
+
+      WS-COL + 1 (when <= 72) for a non-space (illegal, except inside numeric
+
+      literals which are handled by the numeric scanner).
+
+    * Comma (',' or ';'): Checks column WS-COL - 1 for a space (illegal).
+
+    * Left Parenthesis ('('): Checks column WS-COL - 1; if preceded by a
+
+      non-space other than '(' or a user-word/keyword token (e.g., subscripted
+
+      identifier), emits a missing-space warning. Also checks column WS-COL + 1
+
+      for a space immediately inside '('.
+
+    * Right Parenthesis (')'): Checks column WS-COL - 1 for a space
+
+      immediately before ')'.
+
+  - Trapped Diagnostics:
+
+    * IKF1080I-W ("PERIOD PRECEDED BY SPACE. ASSUME END OF SENTENCE.")
+
+    * IKF1081I-W ("PERIOD NOT FOLLOWED BY SPACE. ASSUME END OF SENTENCE.")
+
+    * IKF1084I-W ("COMMA SHOULD NOT BE PRECEDED BY SPACE.")
+
+    * IKF1007I-W ("'(' NOT PRECEDED BY A SPACE. ASSUME SPACE.")
+
+    * IKF1010I-W ("LEFT PAREN SHOULD NOT BE FOLLOWED BY SPACE.")
+
+    * IKF1008I-W ("RIGHT PAREN SHOULD NOT BE PRECEDED BY SPACE.")
+
+
+
+2.7 Numeric Literal Scanning & 18-Digit Limit
+
+  - How it is tested:
+
+    When a token begins with '0'-'9', Phase 1 scans contiguous digits and at
+
+    most one embedded decimal point ('.') followed by another digit. If the
+
+    total length exceeds 18 characters, a truncation warning is emitted and
+
+    the token length is capped at 18.
+
+  - Trapped Diagnostic:
+
+    * IKF1082I-W ("NUMERIC LIT EXCEEDS 18 DIGITS. TRUNCATED TO 18.")
+
+
+
+2.8 COBOL Word Scanning, Character Set & 30-Character Limit
+
+  - How it is tested:
+
+    * Character Set Check: Validates that every non-operator character falls
+
+      within A-Z, a-z, 0-9, '-', '$', or '/' (needed for PIC edit masks). Any
+
+      illegal symbol (such as '@', '#', '_', '!', or '?') triggers an error and
+
+      advances one column.
+
+    * Word Length Check: Accumulates contiguous word characters. If the word
+
+      or PICTURE string exceeds 30 characters, a truncation warning is emitted
+
+      and the token is truncated to 30 characters.
+
+  - Trapped Diagnostics:
+
+    * IKF1083I-E ("ILLEGAL CHARACTER. SCAN RESUMED AT NEXT VALID CHARACTER.")
+
+    * IKF1085I-W ("WORD OR PICTURE EXCEEDS 30 CHARACTERS. TRUNCATED TO 30
+
+      CHARACTERS.")
+
+
+
+2.9 Area A vs. Area B Header & Verb Placement
+
+  - How it is tested:
+
+    Each emitted token records its starting column (TOK-COL) and margin flag
+
+    (TOK-AREA = 'A' for columns 8-11, 'B' for columns 12-72):
+
+    * Area A Enforcement: Major structural keywords (IDENTIFICATION,
+
+      ENVIRONMENT, DATA, PROCEDURE, FD, SD, RD) starting in column 12 or
+
+      higher are flagged for not starting in Area A.
+
+    * Area B Enforcement: Procedural verbs (MOVE, ADD, SUBTRACT, MULTIPLY,
+
+      DIVIDE, COMPUTE, IF, PERFORM, DISPLAY, STOP) starting in columns 8-11
+
+      are flagged for intruding into Area A.
+
+  - Trapped Diagnostics:
+
+    * IKF1086I-W ("<word> SHOULD BEGIN A-MARGIN.")
+
+    * IKF1087I-W ("'<verb>' SHOULD NOT BEGIN A-MARGIN.")
+
+
+
+2.10 Token Buffer Capacity Guard
+
+  - How it is tested:
+
+    Before appending each normalized token to COMM-TOK-ENTRY, Phase 1 checks
+
+    whether COMM-TOK-COUNT has reached the 40,000-token table limit. If full,
+
+    it emits a disaster-level diagnostic and sets COMM-ABORT-FLAG = 'Y' to
+
+    halt downstream phases cleanly.
+
+  - Trapped Diagnostic:
+
+    * IKF1083I-D ("ILLEGAL CHARACTER. SCAN RESUMED AT NEXT VALID CHARACTER."
+
+      with runtime token 'TOK-OVF')
+
+
+
+
+
+3. SUMMARY TABLE OF IKF1xxxI CODES TRAPPED IN PHASE 1
+
+--------------------------------------------------------------------------------
+
+  Code        Sev  Condition Trapped
+
+  ----------  ---  -------------------------------------------------------------
+
+  IKF1004I    -E   Misplaced '*' comment in column 8+ instead of column 7
+
+  IKF1007I    -W   Left parenthesis '(' not preceded by a required space
+
+  IKF1008I    -W   Right parenthesis ')' preceded by an illegal space
+
+  IKF1010I    -W   Left parenthesis '(' followed by an illegal space
+
+  IKF1076I    -W   Alphanumeric literal exceeds 120 characters
+
+  IKF1077I    -W   Continued alphanumeric literal starts in Area A (cols 8-11)
+
+  IKF1080I    -W   Period '.' preceded by a space
+
+  IKF1081I    -W   Period '.' not followed by a space
+
+  IKF1082I    -W   Numeric literal exceeds 18 digits
+
+  IKF1083I    -E/D Invalid col 7 indicator, illegal character, or token overflow
+
+  IKF1084I    -W   Comma ',' preceded by a space
+
+  IKF1085I    -W   User word or PICTURE string exceeds 30 characters
+
+  IKF1086I    -W   Division header or FD/SD/RD entry placed in Area B
+
+  IKF1087I    -W   Procedural verb or literal placed in Area A (cols 8-11)
+
+  IKF1098I    -E   Alphanumeric literal missing '-' in col 7 or continuation quote
+
+  IKF1100I    -W   Out-of-sequence card numbers in columns 1-6
+
+  IKF1160I    -W   Non-literal continuation line intruding into Area A
+
+================================================================================
